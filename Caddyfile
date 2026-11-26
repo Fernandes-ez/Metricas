@@ -18,6 +18,20 @@
 		file_server
 	}
 
+	# Mídias temporárias para publicação na Instagram Graph API (sem passar pelo Node)
+	@scheduled_media path /media/scheduled/*
+	handle @scheduled_media {
+		uri strip_prefix /media/scheduled
+		root * /srv/scheduled-media
+		file_server
+	}
+
+	# API de agendamento/publicação (protegida por Bearer POSTS_API_TOKEN no backend)
+	@posts_api path /api/posts/*
+	handle @posts_api {
+		reverse_proxy backend:3001
+	}
+
 	# todo o resto: painel (tem login próprio)
 	handle {
 		reverse_proxy frontend:3000

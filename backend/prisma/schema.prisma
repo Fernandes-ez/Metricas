@@ -119,3 +119,27 @@ model AdChangeLog {
   @@index([adAccountId, createdAt])
   @@map("ad_change_log")
 }
+
+// ---------- Publicação e Agendamento Orgânico ----------
+
+model ScheduledPost {
+  id            String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  alias         String
+  status        String    @default("pending") // 'pending' | 'publishing' | 'published' | 'failed' | 'cancelled'
+  mediaType     String    @default("IMAGE") @map("media_type") // 'IMAGE' | 'CAROUSEL'
+  imageUrls     Json      @map("image_urls")
+  caption       String    @default("")
+  scheduledFor  DateTime  @map("scheduled_for") @db.Timestamptz(6)
+  templateId    String?   @map("template_id")
+  source        String    @default("n8n") // 'n8n' | 'painel' | 'mcp'
+  igContainerId String?   @map("ig_container_id")
+  igMediaId     String?   @map("ig_media_id")
+  errorMessage  String?   @map("error_message")
+  publishedAt   DateTime? @map("published_at") @db.Timestamptz(6)
+  createdAt     DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt     DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@index([status, scheduledFor])
+  @@index([alias, scheduledFor])
+  @@map("scheduled_posts")
+}

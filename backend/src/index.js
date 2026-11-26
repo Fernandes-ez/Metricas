@@ -7,17 +7,22 @@ const { analyzeMetrics } = require("./services/geminiService");
 const { getPageInsights } = require("./services/metaService");
 const instagramRoutes = require("./routes/instagramRoutes");
 const adsRoutes = require("./routes/adsRoutes");
+const postsRoutes = require("./routes/postsRoutes");
 const { pruneInsightCache } = require("./services/adsService");
 const cron = require("node-cron");
 const prisma = require("./services/db");
 const { refreshTokens } = require("./jobs/refreshTokens");
 const { warmMediaInsights } = require("./jobs/warmMediaInsights");
+const { publishScheduledPosts } = require("./jobs/publishScheduledPosts");
 
 const app = express();
 const PORT = process.env.PORT || 3001;
 
 app.use(cors());
 app.use(bodyParser.json());
+
+// Publicação e agendamento orgânico (protegido por Bearer POSTS_API_TOKEN; bodyParser 15mb próprio)
+app.use("/api", postsRoutes);
 
 // Anúncios (Marketing API) — montado antes das rotas do Instagram, que usam o middleware de cache delas
 app.use("/api", adsRoutes);
@@ -108,6 +113,11 @@ cron.schedule("7 4 * * *", () => warmMediaInsights().catch(console.error), {
 
 // limpa o cache de insights de anúncios vencido há mais de 7 dias
 cron.schedule("37 4 * * *", () => pruneInsightCache().catch(console.error), {
+  timezone: "America/Sao_Paulo",
+});
+
+// processa posts agendados no Instagram a cada 2 minutos
+cron.schedule("*/2 * * * *", () => publishScheduledPosts().catch(console.error), {
   timezone: "America/Sao_Paulo",
 });
 

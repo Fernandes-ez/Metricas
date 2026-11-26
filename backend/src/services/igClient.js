@@ -64,6 +64,37 @@ async function igFetch(path, params, token) {
   return data;
 }
 
+async function igPost(path, params = {}, token) {
+  const body = new URLSearchParams();
+  Object.keys(params).forEach((key) => {
+    if (params[key] !== undefined && params[key] !== null) {
+      body.append(key, String(params[key]));
+    }
+  });
+  body.append("access_token", token);
+
+  const response = await fetch(`${IG_BASE_URL}/${path}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: body.toString(),
+    signal: AbortSignal.timeout(15000),
+  });
+
+  const data = await response.json();
+
+  if (!response.ok) {
+    const error = new Error(data.error?.message || "Instagram API Error");
+    error.code = data.error?.code;
+    error.subcode = data.error?.error_subcode;
+    error.type = data.error?.type;
+    error.status = response.status;
+    console.error(`IG API POST Error: [${error.code}] ${error.message}`);
+    throw error;
+  }
+
+  return data;
+}
+
 // Business Discovery: lê perfis profissionais de outras contas com o token da conta própria
 function businessDiscovery(ownUserId, username, limit, token) {
   const fields =
@@ -72,4 +103,4 @@ function businessDiscovery(ownUserId, username, limit, token) {
   return igGet(`${ownUserId}`, { fields }, token);
 }
 
-module.exports = { igGet, cacheHeader, businessDiscovery };
+module.exports = { igGet, igPost, cacheHeader, businessDiscovery };

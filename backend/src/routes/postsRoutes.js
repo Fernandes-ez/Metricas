@@ -1,0 +1,199 @@
+const crypto = require("node:crypto");
+const fs = require("node:fs");
+const path = require("node:path");
+const express = require("express");
+const prisma = require("../services/db");
+const { getAccount } = require("../services/accountRepository");
+const { publishPost, cleanupLocalMediaFiles, MEDIA_DIR } = require("../services/igPublisher");
+
+const router = express.Router();
+router.use("/posts", express.json({ limit: "15mb" }));
+
+/**
+ * Exige Bearer token configurado em POSTS_API_TOKEN (fail-closed).
+ */
+function requirePostsAuth(req, res, next) {
+  const expected = process.env.POSTS_API_TOKEN || "";
+  if (!expected) {
+    return res.status(503).json({ error: "POSTS_API_TOKEN não configurado no servidor" });
+  }
+  const auth = req.headers.authorization || "";
+  const token = auth.startsWith("Bearer ") ? auth.slice(7) : "";
+  const a = Buffer.from(token);
+  const b = Buffer.from(expected);
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+    return res.status(401).json({ error: "Não autorizado" });
+  }
+  next();
+}
+
+router.use("/posts", requirePostsAuth);
+
+function resolvePublicBaseUrl(req) {
+  if (process.env.PUBLIC_MEDIA_BASE_URL) {
+    return process.env.PUBLIC_MEDIA_BASE_URL.replace(/\/$/, "");
+  }
+  const host = req.headers["x-forwarded-host"] || req.headers.host || "metricas.ezf-tech.com";
+  const proto = req.headers["x-forwarded-proto"] || "https";
+  return `${proto}://${host}/media/scheduled`;
+}
+
+function saveBase64Image(imageBase64, ext = "png") {
+  const cleanExt = ext.toLowerCase() === "jpg" || ext.toLowerCase() === "jpeg" ? "jpg" : "png";
+  const stripped = String(imageBase64).replace(/^data:image\/\w+;base64,/, "");
+  const buf = Buffer.from(stripped, "base64");
+  if (buf.length === 0) throw new Error("Imagem vazia");
+
+  fs.mkdirSync(MEDIA_DIR, { recursive: true });
+  const filename = `${crypto.randomUUID()}.${cleanExt}`;
+  fs.writeFileSync(path.join(MEDIA_DIR, filename), buf);
+  return filename;
+}
+
+// Upload de 1 ou mais imagens (PNG/JPG em base64) -> retorna URLs públicas no Caddy
+router.post("/posts/:alias/upload", async (req, res) => {
+  try {
+    const { alias } = req.params;
+    const account = await getAccount(alias);
+    if (!account) return res.status(404).json({ error: "Apelido não encontrado" });
+
+    const baseUrl = resolvePublicBaseUrl(req);
+    const items = Array.isArray(req.body.images)
+      ? req.body.images
+      : [{ imageBase64: req.body.imageBase64, ext: req.body.ext }];
+
+    if (!items.length || !items[0]?.imageBase64) {
+      return res.status(400).json({ error: "Envie imageBase64 ou images[]" });
+    }
+
+    const urls = items.map((item) => {
+      const filename = saveBase64Image(item.imageBase64, item.ext || "png");
+      return `${baseUrl}/${filename}`;
+    });
+
+    res.status(201).json({ alias, url: urls[0], urls });
+  } catch (error) {
+    res.status(400).json({ error: error.message });
+  }
+});
+
+// Agenda ou publica imediatamente um post/carrossel
+router.post("/posts/:alias/schedule", async (req, res) => {
+  try {
+    const { alias } = req.params;
+    const account = await getAccount(alias);
+    if (!account) return res.status(404).json({ error: "Apelido não encontrado" });
+    if (account.status !== "active") {
+      return res.status(409).json({ error: "Conta precisa ser reconectada" });
+    }
+
+    const { imageUrls, caption = "", scheduledFor, templateId, source = "n8n", publishNow = false } = req.body;
+    if (!Array.isArray(imageUrls) || imageUrls.length === 0) {
+      return res.status(400).json({ error: "imageUrls deve ser um array não vazio" });
+    }
+
+    const mediaType = imageUrls.length > 1 ? "CAROUSEL" : "IMAGE";
+    const targetDate = publishNow || !scheduledFor ? new Date() : new Date(scheduledFor);
+    if (Number.isNaN(targetDate.getTime())) {
+      return res.status(400).json({ error: "scheduledFor inválido" });
+    }
+
+    const created = await prisma.scheduledPost.create({
+      data: {
+        alias,
+        status: publishNow ? "publishing" : "pending",
+        mediaType,
+        imageUrls,
+        caption,
+        scheduledFor: targetDate,
+        templateId: templateId || null,
+        source,
+      },
+    });
+
+    if (!publishNow) {
+      return res.status(201).json(created);
+    }
+
+    try {
+      const { containerId, mediaId } = await publishPost({ alias, mediaType, imageUrls, caption });
+      const updated = await prisma.scheduledPost.update({
+        where: { id: created.id },
+        data: { status: "published", igContainerId: containerId, igMediaId: mediaId, publishedAt: new Date() },
+      });
+      cleanupLocalMediaFiles(imageUrls);
+      return res.status(201).json(updated);
+    } catch (pubErr) {
+      const failed = await prisma.scheduledPost.update({
+        where: { id: created.id },
+        data: { status: "failed", errorMessage: pubErr.message },
+      });
+      return res.status(502).json({ error: pubErr.message, post: failed });
+    }
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+// Lista agendamentos de uma conta
+router.get("/posts/:alias", async (req, res) => {
+  try {
+    const { alias } = req.params;
+    const { status, limit = 30 } = req.query;
+    const posts = await prisma.scheduledPost.findMany({
+      where: { alias, ...(status ? { status: String(status) } : {}) },
+      orderBy: { scheduledFor: "desc" },
+      take: Math.min(Number(limit) || 30, 100),
+    });
+    res.json(posts);
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+// Reagenda ou edita legenda de um post pendente
+router.patch("/posts/:id", async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { scheduledFor, caption } = req.body;
+    const existing = await prisma.scheduledPost.findUnique({ where: { id } });
+    if (!existing) return res.status(404).json({ error: "Agendamento não encontrado" });
+    if (existing.status !== "pending") {
+      return res.status(409).json({ error: `Não é possível editar post em status ${existing.status}` });
+    }
+
+    const updated = await prisma.scheduledPost.update({
+      where: { id },
+      data: {
+        ...(scheduledFor ? { scheduledFor: new Date(scheduledFor) } : {}),
+        ...(caption !== undefined ? { caption } : {}),
+      },
+    });
+    res.json(updated);
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+// Cancela um agendamento pendente
+router.delete("/posts/:id", async (req, res) => {
+  try {
+    const { id } = req.params;
+    const existing = await prisma.scheduledPost.findUnique({ where: { id } });
+    if (!existing) return res.status(404).json({ error: "Agendamento não encontrado" });
+    if (existing.status !== "pending") {
+      return res.status(409).json({ error: `Não é possível cancelar post em status ${existing.status}` });
+    }
+
+    const cancelled = await prisma.scheduledPost.update({
+      where: { id },
+      data: { status: "cancelled" },
+    });
+    cleanupLocalMediaFiles(existing.imageUrls);
+    res.json(cancelled);
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+module.exports = router;

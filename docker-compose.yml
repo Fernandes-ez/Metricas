@@ -34,6 +34,9 @@ services:
     environment:
       # o entrypoint monta DATABASE_URL apontando para o host "db"
       DB_HOST: db
+      MEDIA_DIR: /srv/scheduled-media
+    volumes:
+      - scheduled_media:/srv/scheduled-media
     ports:
       - "127.0.0.1:3001:3001"
 
@@ -67,6 +70,7 @@ services:
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - ./legal:/srv/legal:ro
+      - scheduled_media:/srv/scheduled-media:ro
       - caddydata:/data
       - caddyconfig:/config
 
@@ -92,3 +96,4 @@ volumes:
   mcpdata:
   caddydata:
   caddyconfig:
+  scheduled_media:
