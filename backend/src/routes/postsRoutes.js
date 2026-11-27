@@ -87,7 +87,16 @@ router.post("/posts/:alias/schedule", async (req, res) => {
       return res.status(409).json({ error: "Conta precisa ser reconectada" });
     }
 
-    const { imageUrls, caption = "", scheduledFor, templateId, source = "n8n", publishNow = false } = req.body;
+    const {
+      imageUrls,
+      caption = "",
+      scheduledFor,
+      templateId,
+      tema,
+      titulo,
+      source = "n8n",
+      publishNow = false,
+    } = req.body;
     if (!Array.isArray(imageUrls) || imageUrls.length === 0) {
       return res.status(400).json({ error: "imageUrls deve ser um array não vazio" });
     }
@@ -107,6 +116,8 @@ router.post("/posts/:alias/schedule", async (req, res) => {
         caption,
         scheduledFor: targetDate,
         templateId: templateId || null,
+        tema: tema || null,
+        titulo: titulo || null,
         source,
       },
     });
@@ -130,6 +141,75 @@ router.post("/posts/:alias/schedule", async (req, res) => {
       });
       return res.status(502).json({ error: pubErr.message, post: failed });
     }
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+// Histórico anti-repetição + desempenho cruzado com media_insights
+router.get("/posts/:alias/performance", async (req, res) => {
+  try {
+    const { alias } = req.params;
+    const recent = await prisma.scheduledPost.findMany({
+      where: { alias, status: { in: ["pending", "publishing", "published"] } },
+      orderBy: { createdAt: "desc" },
+      take: 25,
+    });
+
+    const mediaIds = recent.map((p) => p.igMediaId).filter(Boolean);
+    const insights = mediaIds.length
+      ? await prisma.mediaInsight.findMany({
+          where: { alias, mediaId: { in: mediaIds } },
+        })
+      : [];
+
+    const insightMap = new Map(insights.map((i) => [i.mediaId, i]));
+
+    const postsWithMetrics = recent.map((p) => {
+      const m = p.igMediaId ? insightMap.get(p.igMediaId) : null;
+      const reach = m?.reach ?? null;
+      const totalInteractions = m?.totalInteractions ?? null;
+      const interactionRate = reach && totalInteractions !== null ? Number((totalInteractions / reach).toFixed(4)) : null;
+      return {
+        id: p.id,
+        status: p.status,
+        mediaType: p.mediaType,
+        templateId: p.templateId,
+        tema: p.tema,
+        titulo: p.titulo,
+        scheduledFor: p.scheduledFor,
+        publishedAt: p.publishedAt,
+        igMediaId: p.igMediaId,
+        metrics: m
+          ? {
+              reach: m.reach,
+              views: m.views,
+              likes: m.likes,
+              comments: m.comments,
+              shares: m.shares,
+              saved: m.saved,
+              totalInteractions: m.totalInteractions,
+              interactionRate,
+            }
+          : null,
+      };
+    });
+
+    const topPosts = postsWithMetrics
+      .filter((p) => p.metrics && (p.metrics.reach || 0) > 0)
+      .sort((a, b) => (b.metrics.totalInteractions || 0) - (a.metrics.totalInteractions || 0))
+      .slice(0, 5);
+
+    res.json({
+      alias,
+      recentTemplates: recent.map((p) => p.templateId).filter(Boolean).slice(0, 5),
+      recentThemes: recent
+        .filter((p) => p.tema || p.titulo)
+        .slice(0, 15)
+        .map((p) => ({ templateId: p.templateId, tema: p.tema, titulo: p.titulo })),
+      topPosts,
+      totalTracked: recent.length,
+    });
   } catch (error) {
     res.status(500).json({ error: error.message });
   }

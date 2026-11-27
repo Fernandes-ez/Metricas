@@ -131,6 +131,8 @@ model ScheduledPost {
   caption       String    @default("")
   scheduledFor  DateTime  @map("scheduled_for") @db.Timestamptz(6)
   templateId    String?   @map("template_id")
+  tema          String?
+  titulo        String?
   source        String    @default("n8n") // 'n8n' | 'painel' | 'mcp'
   igContainerId String?   @map("ig_container_id")
   igMediaId     String?   @map("ig_media_id")
