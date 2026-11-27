@@ -19,10 +19,11 @@ const app = express();
 const PORT = process.env.PORT || 3001;
 
 app.use(cors());
-app.use(bodyParser.json());
 
-// Publicação e agendamento orgânico (protegido por Bearer POSTS_API_TOKEN; bodyParser 15mb próprio)
+// Publicação e agendamento orgânico (montado antes do bodyParser global de 100KB; usa limit 15mb próprio)
 app.use("/api", postsRoutes);
+
+app.use(bodyParser.json());
 
 // Anúncios (Marketing API) — montado antes das rotas do Instagram, que usam o middleware de cache delas
 app.use("/api", adsRoutes);
