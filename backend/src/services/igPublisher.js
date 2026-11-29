@@ -36,7 +36,19 @@ async function publishPost({ alias, mediaType = "IMAGE", imageUrls, caption = ""
   const { userId, token } = account;
   let creationId;
 
-  if (mediaType === "CAROUSEL" || imageUrls.length > 1) {
+  if (mediaType === "REELS") {
+    const container = await igPost(
+      `${userId}/media`,
+      {
+        media_type: "REELS",
+        video_url: imageUrls[0],
+        caption,
+        share_to_feed: "true",
+      },
+      token,
+    );
+    creationId = container.id;
+  } else if (mediaType === "CAROUSEL" || imageUrls.length > 1) {
     const childIds = [];
     for (const url of imageUrls) {
       const child = await igPost(
@@ -66,7 +78,12 @@ async function publishPost({ alias, mediaType = "IMAGE", imageUrls, caption = ""
     creationId = container.id;
   }
 
-  await waitForContainer(creationId, token);
+  await waitForContainer(
+    creationId,
+    token,
+    mediaType === "REELS" ? 35 : 15,
+    mediaType === "REELS" ? 3000 : 2000,
+  );
   const published = await igPost(
     `${userId}/media_publish`,
     { creation_id: creationId },

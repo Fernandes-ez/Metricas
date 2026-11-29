@@ -7,7 +7,7 @@ const { getAccount } = require("../services/accountRepository");
 const { publishPost, cleanupLocalMediaFiles, MEDIA_DIR } = require("../services/igPublisher");
 
 const router = express.Router();
-router.use("/posts", express.json({ limit: "15mb" }));
+router.use("/posts", express.json({ limit: "60mb" }));
 
 /**
  * Exige Bearer token configurado em POSTS_API_TOKEN (fail-closed).
@@ -38,11 +38,12 @@ function resolvePublicBaseUrl(req) {
   return `${proto}://${host}/media/scheduled`;
 }
 
-function saveBase64Image(imageBase64, ext = "png") {
-  const cleanExt = ext.toLowerCase() === "jpg" || ext.toLowerCase() === "jpeg" ? "jpg" : "png";
-  const stripped = String(imageBase64).replace(/^data:image\/\w+;base64,/, "");
+function saveBase64Media(mediaBase64, ext = "png") {
+  const lower = String(ext || "png").toLowerCase();
+  const cleanExt = lower === "mp4" ? "mp4" : lower === "jpg" || lower === "jpeg" ? "jpg" : "png";
+  const stripped = String(mediaBase64).replace(/^data:(?:image|video)\/[a-z0-9.+-]+;base64,/i, "");
   const buf = Buffer.from(stripped, "base64");
-  if (buf.length === 0) throw new Error("Imagem vazia");
+  if (buf.length === 0) throw new Error("Mídia vazia");
 
   fs.mkdirSync(MEDIA_DIR, { recursive: true });
   const filename = `${crypto.randomUUID()}.${cleanExt}`;
@@ -50,7 +51,7 @@ function saveBase64Image(imageBase64, ext = "png") {
   return filename;
 }
 
-// Upload de 1 ou mais imagens (PNG/JPG em base64) -> retorna URLs públicas no Caddy
+// Upload de 1 ou mais imagens (PNG/JPG) ou vídeo MP4 em base64 -> retorna URLs públicas no Caddy
 router.post("/posts/:alias/upload", async (req, res) => {
   try {
     const { alias } = req.params;
@@ -60,14 +61,16 @@ router.post("/posts/:alias/upload", async (req, res) => {
     const baseUrl = resolvePublicBaseUrl(req);
     const items = Array.isArray(req.body.images)
       ? req.body.images
-      : [{ imageBase64: req.body.imageBase64, ext: req.body.ext }];
+      : req.body.videoBase64
+        ? [{ imageBase64: req.body.videoBase64, ext: "mp4" }]
+        : [{ imageBase64: req.body.imageBase64, ext: req.body.ext }];
 
     if (!items.length || !items[0]?.imageBase64) {
-      return res.status(400).json({ error: "Envie imageBase64 ou images[]" });
+      return res.status(400).json({ error: "Envie imageBase64, videoBase64 ou images[]" });
     }
 
     const urls = items.map((item) => {
-      const filename = saveBase64Image(item.imageBase64, item.ext || "png");
+      const filename = saveBase64Media(item.imageBase64, item.ext || "png");
       return `${baseUrl}/${filename}`;
     });
 
@@ -89,6 +92,8 @@ router.post("/posts/:alias/schedule", async (req, res) => {
 
     const {
       imageUrls,
+      videoUrl,
+      mediaType: requestedMediaType,
       caption = "",
       scheduledFor,
       templateId,
@@ -97,11 +102,22 @@ router.post("/posts/:alias/schedule", async (req, res) => {
       source = "n8n",
       publishNow = false,
     } = req.body;
-    if (!Array.isArray(imageUrls) || imageUrls.length === 0) {
-      return res.status(400).json({ error: "imageUrls deve ser um array não vazio" });
+    const finalUrls = Array.isArray(imageUrls) && imageUrls.length > 0
+      ? imageUrls
+      : videoUrl
+        ? [videoUrl]
+        : [];
+    if (finalUrls.length === 0) {
+      return res.status(400).json({ error: "imageUrls ou videoUrl deve ser informado" });
     }
 
-    const mediaType = imageUrls.length > 1 ? "CAROUSEL" : "IMAGE";
+    const isMp4 = /\.mp4(\?|$)/i.test(String(finalUrls[0]));
+    const mediaType =
+      requestedMediaType === "REELS" || isMp4
+        ? "REELS"
+        : finalUrls.length > 1
+          ? "CAROUSEL"
+          : "IMAGE";
     const targetDate = publishNow || !scheduledFor ? new Date() : new Date(scheduledFor);
     if (Number.isNaN(targetDate.getTime())) {
       return res.status(400).json({ error: "scheduledFor inválido" });
@@ -112,7 +128,7 @@ router.post("/posts/:alias/schedule", async (req, res) => {
         alias,
         status: publishNow ? "publishing" : "pending",
         mediaType,
-        imageUrls,
+        imageUrls: finalUrls,
         caption,
         scheduledFor: targetDate,
         templateId: templateId || null,
@@ -127,12 +143,12 @@ router.post("/posts/:alias/schedule", async (req, res) => {
     }
 
     try {
-      const { containerId, mediaId } = await publishPost({ alias, mediaType, imageUrls, caption });
+      const { containerId, mediaId } = await publishPost({ alias, mediaType, imageUrls: finalUrls, caption });
       const updated = await prisma.scheduledPost.update({
         where: { id: created.id },
         data: { status: "published", igContainerId: containerId, igMediaId: mediaId, publishedAt: new Date() },
       });
-      cleanupLocalMediaFiles(imageUrls);
+      cleanupLocalMediaFiles(finalUrls);
       return res.status(201).json(updated);
     } catch (pubErr) {
       const failed = await prisma.scheduledPost.update({
