@@ -9,11 +9,11 @@ const ID = /^\d{5,30}$/;
 const COUNTRY = /^[A-Z]{2}$/;
 
 const IG_EVENTS = new Set([
+  "ig_business_profile_engaged",
   "ig_business_profile_all",
   "ig_business_profile_visit",
-  "ig_business_profile_engaged",
   "ig_business_profile_ad_saved",
-  "ig_business_profile_messaged",
+  "ig_user_messaged_business",
 ]);
 
 const PAGE_EVENTS = new Set([
@@ -169,7 +169,7 @@ async function createCustomAudience(account, req) {
     const dias = req.dias === undefined ? 365 : Number(req.dias);
     if (!Number.isInteger(dias) || dias < 1 || dias > 365)
       throw new WriteError(400, "dias deve ser um inteiro entre 1 e 365 para engajamento no Instagram");
-    const evento = req.evento || "ig_business_profile_all";
+    const evento = req.evento || "ig_business_profile_engaged";
     if (!IG_EVENTS.has(evento))
       throw new WriteError(400, `evento inválido para instagram_engajamento; use um de: ${[...IG_EVENTS].join(", ")}`);
     const igId = await resolveInstagramId(account, req.ig_user_id);
