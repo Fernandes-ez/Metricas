@@ -81,7 +81,7 @@ async function publishPost({ alias, mediaType = "IMAGE", imageUrls, caption = ""
   await waitForContainer(
     creationId,
     token,
-    mediaType === "REELS" ? 35 : 15,
+    mediaType === "REELS" ? 80 : 15,
     mediaType === "REELS" ? 3000 : 2000,
   );
   const published = await igPost(
