@@ -6,6 +6,7 @@ const { PRESETS, LEVELS, accountSummary, structure, insights, daily, todaySP } =
 const { applyChange, listChanges, WriteError } = require("../services/adsWriteService");
 const { createAdFromPost } = require("../services/adsCreateService");
 const { createCampaign, createAdSet } = require("../services/adsStructureService");
+const { listCustomAudiences, createCustomAudience } = require("../services/adsAudienceService");
 
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -219,7 +220,7 @@ router.post("/ads/:apelido/campaigns", async (req, res) => {
 });
 
 // i) Criar conjunto (PAUSADO) copiando público, página e otimização de um conjunto existente:
-//    { campanha_id, nome, orcamento_diario (reais), copiar_de_conjunto_id, simular?, origem? }
+//    { campanha_id, nome, orcamento_diario (reais), copiar_de_conjunto_id, incluir_publicos?, excluir_publicos?, simular?, origem? }
 router.post("/ads/:apelido/adsets", async (req, res) => {
   try {
     const loaded = await loadAccounts(req.params.apelido, res);
@@ -235,6 +236,42 @@ router.post("/ads/:apelido/adsets", async (req, res) => {
         nome: typeof b.nome === "string" ? b.nome.trim() : b.nome,
         orcamento_diario: orcamento,
         copiar_de_conjunto_id: b.copiar_de_conjunto_id,
+        incluir_publicos: b.incluir_publicos,
+        excluir_publicos: b.excluir_publicos,
+        simular: b.simular === true,
+        origem: ["mcp", "painel", "script"].includes(b.origem) ? b.origem : "api",
+      }),
+    );
+  } catch (error) {
+    sendError(res, error);
+  }
+});
+
+// j) Listar públicos personalizados da(s) conta(s) de anúncios do perfil
+router.get("/ads/:apelido/audiences", async (req, res) => {
+  try {
+    const loaded = await loadAccounts(req.params.apelido, res);
+    if (!loaded) return;
+    const contas = await perAccount(loaded.accounts, (a) => listCustomAudiences(a));
+    res.json({ apelido: loaded.alias, contas });
+  } catch (error) {
+    sendError(res, error);
+  }
+});
+
+// k) Criar público personalizado ou semelhante (lookalike) na conta de anúncios
+router.post("/ads/:apelido/audiences", async (req, res) => {
+  try {
+    const loaded = await loadAccounts(req.params.apelido, res);
+    if (!loaded) return;
+    const account = pickAccount(loaded.accounts, req.body?.ad_account_id);
+    if (!account)
+      return res.status(400).json({ error: "Perfil com mais de uma conta de anúncios: informe ad_account_id" });
+    const b = req.body || {};
+    res.json(
+      await createCustomAudience(account, {
+        ...b,
+        nome: typeof b.nome === "string" ? b.nome.trim() : b.nome,
         simular: b.simular === true,
         origem: ["mcp", "painel", "script"].includes(b.origem) ? b.origem : "api",
       }),

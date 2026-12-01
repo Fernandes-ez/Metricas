@@ -306,23 +306,66 @@ export function buildServer() {
     ({ apelido, ...body }) => post(`/api/ads/${encodeURIComponent(apelido)}/campaigns`, body),
   );
 
+  const publicoId = z.string().regex(/^\d{5,30}$/).describe('Id do público personalizado (de listar_publicos ou criar_publico)');
+
   s.registerTool(
     'criar_conjunto',
     {
       description:
-        'Cria um conjunto de anúncios NOVO (destino WhatsApp), sempre PAUSADO, numa campanha do perfil. Copia o público (targeting), a página e a otimização de um conjunto existente (copiar_de_conjunto_id, id de campanhas_anuncio), para o teste sair com a mesma audiência do que já roda. Orçamento diário em reais, no próprio conjunto. Não gasta nada até ser ativado com alterar_status (passa pela trava do teto). Confirme com o usuário a campanha, o conjunto de origem e o orçamento antes de criar.',
+        'Cria um conjunto de anúncios NOVO (destino WhatsApp), sempre PAUSADO, numa campanha do perfil. Copia o público (targeting), a página e a otimização de um conjunto existente (copiar_de_conjunto_id, id de campanhas_anuncio), para o teste sair com a mesma audiência do que já roda. Opcionalmente, informe incluir_publicos e/ou excluir_publicos (ids de listar_publicos ou criar_publico) para incluir ou excluir públicos personalizados no conjunto novo. Orçamento diário em reais, no próprio conjunto. Não gasta nada até ser ativado com alterar_status (passa pela trava do teto). Confirme com o usuário a campanha, o conjunto de origem e o orçamento antes de criar.',
       inputSchema: {
         apelido: alias,
         campanha_id: objId.describe('Id da campanha onde o conjunto vai ficar (campanhas_anuncio)'),
         nome: z.string().min(1).max(200),
         orcamento_diario: z.number().min(0.01).max(100000).describe('Orçamento diário do conjunto, em reais'),
         copiar_de_conjunto_id: objId.describe('Id de um conjunto desta conta, de onde copiar público, página e otimização'),
+        incluir_publicos: z.array(publicoId).optional().describe('Lista de ids de públicos personalizados a incluir (substitui os custom_audiences copiados)'),
+        excluir_publicos: z.array(publicoId).optional().describe('Lista de ids de públicos personalizados a excluir (substitui os excluded_custom_audiences copiados)'),
         simular,
         ad_account_id: actId,
       },
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
     },
     ({ apelido, ...body }) => post(`/api/ads/${encodeURIComponent(apelido)}/adsets`, body),
+  );
+
+  s.registerTool(
+    'listar_publicos',
+    {
+      description:
+        'Lista os públicos personalizados e semelhantes (Custom/Lookalike Audiences) da conta de anúncios do perfil: id, nome, subtipo (ENGAGEMENT, WEBSITE, LOOKALIKE, CUSTOM...), dias de retenção, tamanho estimado (mín/máx) e status de entrega. Use para conferir públicos existentes ou obter o id para usar em criar_conjunto ou criar_publico (lookalike).',
+      inputSchema: { apelido: alias },
+      annotations: ro,
+    },
+    ({ apelido }) => get(`/api/ads/${encodeURIComponent(apelido)}/audiences`, ADS),
+  );
+
+  s.registerTool(
+    'criar_publico',
+    {
+      description:
+        'Cria um público personalizado ou semelhante (Lookalike) na conta de anúncios do perfil. Não gasta dinheiro. Tipos suportados: "instagram_engajamento" (padrão; usa automaticamente o Instagram do perfil; eventos: ig_business_profile_all, ig_business_profile_visit, ig_business_profile_engaged, ig_business_profile_ad_saved, ig_business_profile_messaged; dias 1..365), "pagina_engajamento" (eventos: page_engaged, page_visited, page_liked, page_messaged, page_post_interaction, page_cta_clicked; dias 1..365), "video_views" (exige video_ids; eventos: video_watched_3s, video_watched_10s, video_watched_25_percent, video_watched_50_percent, video_watched_75_percent, video_watched_95_percent; dias 1..365), "site" (exige pixel_id; dias 1..180; evento padrão PageView) e "lookalike" (exige publico_origem_id; percentual 1..20, padrão 1%; pais padrão BR). Use simular=true para conferir o plano antes de criar. Confirme nome, tipo e parâmetros com o usuário antes de criar.',
+      inputSchema: {
+        apelido: alias,
+        nome: z.string().min(1).max(200).describe('Nome do público (ex.: "IG Engajamento 90d")'),
+        tipo: z.enum(['instagram_engajamento', 'pagina_engajamento', 'video_views', 'site', 'lookalike']),
+        descricao: z.string().max(500).optional(),
+        dias: z.number().int().min(1).max(365).optional().describe('Janela de retenção em dias (padrão 365; máx. 180 para tipo=site)'),
+        evento: z.string().max(100).optional().describe('Evento específico do tipo escolhido (opcional, usa o padrão mais amplo)'),
+        ig_user_id: z.string().regex(/^\d{5,30}$/).optional().describe('Opcional: sobrescreve o id do Instagram vinculado ao perfil'),
+        pagina_id: z.string().regex(/^\d{5,30}$/).optional().describe('Opcional para pagina_engajamento se a conta tiver mais de uma página'),
+        video_ids: z.array(z.string().regex(/^\d{5,30}$/)).optional().describe('Obrigatório para tipo=video_views'),
+        pixel_id: z.string().regex(/^\d{5,30}$/).optional().describe('Obrigatório para tipo=site'),
+        publico_origem_id: z.string().regex(/^\d{5,30}$/).optional().describe('Obrigatório para tipo=lookalike (id de listar_publicos)'),
+        percentual: z.number().int().min(1).max(20).optional().describe('Para lookalike: 1 a 20 (1 = 1%, padrão)'),
+        pais: z.string().regex(/^[A-Za-z]{2}$/).optional().describe('Para lookalike: código ISO de 2 letras (padrão BR)'),
+        preencher: z.boolean().default(true).describe('true (padrão) = preenche com histórico retroativo disponível na Meta'),
+        simular,
+        ad_account_id: actId,
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+    },
+    ({ apelido, ...body }) => post(`/api/ads/${encodeURIComponent(apelido)}/audiences`, body),
   );
 
   s.registerTool(

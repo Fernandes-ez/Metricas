@@ -108,9 +108,17 @@ async function createCampaign(account, req) {
   });
 }
 
+function parseAudienceIds(list, fieldName) {
+  if (list === undefined || list === null) return null;
+  if (!Array.isArray(list)) throw new WriteError(400, `${fieldName} deve ser uma lista de ids numéricos`);
+  const ids = list.map(String);
+  if (ids.some((id) => !ID.test(id))) throw new WriteError(400, `${fieldName} contém id de público inválido`);
+  return ids;
+}
+
 /**
  * Conjunto novo (PAUSADO) numa campanha desta conta, copiando público/página/otimização de outro conjunto.
- * req: { campanha_id, nome, orcamento_diario (reais), copiar_de_conjunto_id, simular?, origem? }
+ * req: { campanha_id, nome, orcamento_diario (reais), copiar_de_conjunto_id, incluir_publicos?, excluir_publicos?, simular?, origem? }
  */
 async function createAdSet(account, req) {
   const nome = validNome(req.nome);
@@ -121,6 +129,8 @@ async function createAdSet(account, req) {
     throw new WriteError(400, "orcamento_diario deve ser um número positivo (em reais)");
   const fonteId = String(req.copiar_de_conjunto_id || "");
   if (!ID.test(fonteId)) throw new WriteError(400, "copiar_de_conjunto_id é obrigatório (id de um conjunto desta conta)");
+  const incluirPublicos = parseAudienceIds(req.incluir_publicos, "incluir_publicos");
+  const excluirPublicos = parseAudienceIds(req.excluir_publicos, "excluir_publicos");
   requireToken(account);
 
   // estrutura lida na hora: campanha e conjunto-fonte têm de ser DESTA conta
@@ -150,6 +160,16 @@ async function createAdSet(account, req) {
   if (!config.targeting || !config.promoted_object)
     throw new WriteError(502, `O conjunto de origem ${fonteId} não tem público ou página configurados na Meta; não copio.`);
 
+  const targeting = { ...config.targeting };
+  if (incluirPublicos) {
+    if (incluirPublicos.length) targeting.custom_audiences = incluirPublicos.map((id) => ({ id }));
+    else delete targeting.custom_audiences;
+  }
+  if (excluirPublicos) {
+    if (excluirPublicos.length) targeting.excluded_custom_audiences = excluirPublicos.map((id) => ({ id }));
+    else delete targeting.excluded_custom_audiences;
+  }
+
   const payload = {
     name: nome,
     campaign_id: campanhaId,
@@ -159,7 +179,7 @@ async function createAdSet(account, req) {
     optimization_goal: config.optimization_goal || "CONVERSATIONS",
     destination_type: "WHATSAPP",
     promoted_object: config.promoted_object,
-    targeting: config.targeting,
+    targeting,
     ...lanceConfig(config),
   };
 
@@ -169,6 +189,8 @@ async function createAdSet(account, req) {
     campanha: { id: campaign.id, nome: campaign.nome },
     conjunto: { nome, orcamento_diario: orcamento, otimizacao: payload.optimization_goal, destino: "WHATSAPP" },
     copiado_de: { id: fonte.id, nome: fonte.nome },
+    ...(incluirPublicos ? { incluir_publicos: incluirPublicos } : {}),
+    ...(excluirPublicos ? { excluir_publicos: excluirPublicos } : {}),
     lance: payload.bid_amount
       ? `${payload.bid_strategy} (teto ${payload.bid_amount} centavos, copiado da origem)`
       : payload.bid_strategy,
