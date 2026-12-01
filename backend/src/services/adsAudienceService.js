@@ -125,12 +125,21 @@ async function listCustomAudiences(account) {
     adsGetAll(
       `${account.adAccountId}/customaudiences`,
       {
-        fields: "id,name,subtype,description,retention_days,approximate_count_lower_bound,approximate_count_upper_bound,delivery_status",
+        fields: "id,name,subtype,rule,description,retention_days,approximate_count_lower_bound,approximate_count_upper_bound,delivery_status",
         limit: 100,
       },
       account.token,
     ),
   );
+  const parseRule = (raw) => {
+    if (!raw) return null;
+    if (typeof raw === "object") return raw;
+    try {
+      return JSON.parse(raw);
+    } catch {
+      return raw;
+    }
+  };
   return {
     publicos: rows.map((r) => ({
       id: r.id,
@@ -141,6 +150,7 @@ async function listCustomAudiences(account) {
       tamanho_min: r.approximate_count_lower_bound ?? null,
       tamanho_max: r.approximate_count_upper_bound ?? null,
       status_entrega: r.delivery_status?.description ?? r.delivery_status?.code ?? null,
+      regra: parseRule(r.rule),
     })),
   };
 }
@@ -161,6 +171,7 @@ async function createCustomAudience(account, req) {
   const tipo = String(req.tipo || "");
   const descricao = typeof req.descricao === "string" && req.descricao.trim() ? req.descricao.trim().slice(0, 500) : undefined;
   const prefill = req.preencher !== false;
+  const prefillVal = prefill ? 1 : 0;
 
   let payload;
   let resumo;
@@ -169,15 +180,15 @@ async function createCustomAudience(account, req) {
     const dias = req.dias === undefined ? 365 : Number(req.dias);
     if (!Number.isInteger(dias) || dias < 1 || dias > 365)
       throw new WriteError(400, "dias deve ser um inteiro entre 1 e 365 para engajamento no Instagram");
-    const evento = req.evento || "ig_business_profile_engaged";
+    const evento = req.evento || "ig_business_profile_all";
     if (!IG_EVENTS.has(evento))
       throw new WriteError(400, `evento inválido para instagram_engajamento; use um de: ${[...IG_EVENTS].join(", ")}`);
     const igId = await resolveInstagramId(account, req.ig_user_id);
+    // Públicos baseados em rule NÃO devem enviar subtype explícito (a Meta infere IG_BUSINESS/ENGAGEMENT pela rule)
     payload = {
       name: nome,
       ...(descricao ? { description: descricao } : {}),
-      subtype: "ENGAGEMENT",
-      prefill,
+      prefill: prefillVal,
       rule: buildRule([{ id: igId, type: "ig_business" }], dias, "event", evento),
     };
     resumo = { tipo, evento, dias, ig_user_id: igId, preencher: prefill };
@@ -192,8 +203,7 @@ async function createCustomAudience(account, req) {
     payload = {
       name: nome,
       ...(descricao ? { description: descricao } : {}),
-      subtype: "ENGAGEMENT",
-      prefill,
+      prefill: prefillVal,
       rule: buildRule([{ id: pageId, type: "page" }], dias, "event", evento),
     };
     resumo = { tipo, evento, dias, pagina_id: pageId, preencher: prefill };
@@ -210,8 +220,7 @@ async function createCustomAudience(account, req) {
     payload = {
       name: nome,
       ...(descricao ? { description: descricao } : {}),
-      subtype: "ENGAGEMENT",
-      prefill,
+      prefill: prefillVal,
       rule: buildRule(videoIds.map((id) => ({ id, type: "video" })), dias, "event", evento),
     };
     resumo = { tipo, evento, dias, video_ids: videoIds, preencher: prefill };
@@ -226,8 +235,7 @@ async function createCustomAudience(account, req) {
     payload = {
       name: nome,
       ...(descricao ? { description: descricao } : {}),
-      subtype: "WEBSITE",
-      prefill,
+      prefill: prefillVal,
       rule: buildRule([{ id: pixelId, type: "pixel" }], dias, "event", evento),
     };
     resumo = { tipo, evento, dias, pixel_id: pixelId, preencher: prefill };
