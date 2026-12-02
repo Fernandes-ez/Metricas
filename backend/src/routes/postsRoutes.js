@@ -247,14 +247,14 @@ router.get("/posts/:alias", async (req, res) => {
   }
 });
 
-// Reagenda ou edita legenda de um post pendente
+// Reagenda ou edita legenda de um post pendente ou com falha
 router.patch("/posts/:id", async (req, res) => {
   try {
     const { id } = req.params;
     const { scheduledFor, caption } = req.body;
     const existing = await prisma.scheduledPost.findUnique({ where: { id } });
     if (!existing) return res.status(404).json({ error: "Agendamento não encontrado" });
-    if (existing.status !== "pending") {
+    if (!["pending", "failed"].includes(existing.status)) {
       return res.status(409).json({ error: `Não é possível editar post em status ${existing.status}` });
     }
 
@@ -263,6 +263,7 @@ router.patch("/posts/:id", async (req, res) => {
       data: {
         ...(scheduledFor ? { scheduledFor: new Date(scheduledFor) } : {}),
         ...(caption !== undefined ? { caption } : {}),
+        ...(existing.status === "failed" ? { status: "pending", errorMessage: null } : {}),
       },
     });
     res.json(updated);
@@ -271,13 +272,13 @@ router.patch("/posts/:id", async (req, res) => {
   }
 });
 
-// Cancela um agendamento pendente
+// Cancela um agendamento pendente ou com falha
 router.delete("/posts/:id", async (req, res) => {
   try {
     const { id } = req.params;
     const existing = await prisma.scheduledPost.findUnique({ where: { id } });
     if (!existing) return res.status(404).json({ error: "Agendamento não encontrado" });
-    if (existing.status !== "pending") {
+    if (!["pending", "failed"].includes(existing.status)) {
       return res.status(409).json({ error: `Não é possível cancelar post em status ${existing.status}` });
     }
 

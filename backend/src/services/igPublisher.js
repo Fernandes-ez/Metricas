@@ -8,16 +8,18 @@ const MEDIA_DIR = process.env.MEDIA_DIR || path.join(process.cwd(), "scheduled-m
 /**
  * Aguarda o container da Instagram Graph API ficar pronto (status_code === "FINISHED").
  */
-async function waitForContainer(containerId, token, maxAttempts = 15, delayMs = 2000) {
+async function waitForContainer(containerId, token, maxAttempts = 40, delayMs = 3000) {
+  let lastStatus = null;
   for (let i = 0; i < maxAttempts; i++) {
     const info = await igGet(containerId, { fields: "status_code,status" }, token);
+    lastStatus = info.status_code || info.status || null;
     if (info.status_code === "FINISHED") return;
     if (info.status_code === "ERROR" || info.status_code === "EXPIRED") {
       throw new Error(`Container ${containerId} falhou: ${info.status || info.status_code}`);
     }
     await new Promise((r) => setTimeout(r, delayMs));
   }
-  throw new Error(`Timeout aguardando container ${containerId}`);
+  throw new Error(`Timeout aguardando container ${containerId} (status: ${lastStatus || "desconhecido"})`);
 }
 
 /**
@@ -81,8 +83,8 @@ async function publishPost({ alias, mediaType = "IMAGE", imageUrls, caption = ""
   await waitForContainer(
     creationId,
     token,
-    mediaType === "REELS" ? 80 : 15,
-    mediaType === "REELS" ? 3000 : 2000,
+    mediaType === "REELS" ? 80 : 40,
+    3000,
   );
   const published = await igPost(
     `${userId}/media_publish`,
