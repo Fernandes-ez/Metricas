@@ -6,31 +6,47 @@ const { getAccount } = require("./accountRepository");
 const MEDIA_DIR = process.env.MEDIA_DIR || path.join(process.cwd(), "scheduled-media");
 
 /**
+ * Consulta o status atual de um container na Instagram Graph API (1 chamada).
+ */
+async function checkContainerStatus(containerId, token) {
+  const info = await igGet(containerId, { fields: "status_code,status" }, token);
+  return {
+    statusCode: info.status_code || null,
+    status: info.status || info.status_code || null,
+  };
+}
+
+/**
  * Aguarda o container da Instagram Graph API ficar pronto (status_code === "FINISHED").
  */
 async function waitForContainer(containerId, token, maxAttempts = 60, delayMs = 3000) {
   let lastStatus = null;
   for (let i = 0; i < maxAttempts; i++) {
-    const info = await igGet(containerId, { fields: "status_code,status" }, token);
-    lastStatus = info.status_code || info.status || null;
-    if (info.status_code === "FINISHED") return;
-    if (info.status_code === "ERROR" || info.status_code === "EXPIRED") {
-      throw new Error(`Container ${containerId} falhou: ${info.status || info.status_code}`);
+    const { statusCode, status } = await checkContainerStatus(containerId, token);
+    lastStatus = status;
+    if (statusCode === "FINISHED") return "FINISHED";
+    if (statusCode === "ERROR" || statusCode === "EXPIRED") {
+      throw new Error(`Container ${containerId} falhou: ${status}`);
     }
     await new Promise((r) => setTimeout(r, delayMs));
   }
   throw new Error(`Timeout aguardando container ${containerId} (status: ${lastStatus || "desconhecido"})`);
 }
 
-/**
- * Publica post único (IMAGE) ou carrossel (CAROUSEL) na Instagram Graph API.
- */
-async function publishPost({ alias, mediaType = "IMAGE", imageUrls, caption = "" }) {
+async function getActiveAccount(alias) {
   const account = await getAccount(alias);
   if (!account) throw new Error(`Conta ${alias} não encontrada`);
   if (account.status !== "active" || !account.token) {
     throw new Error(`Conta ${alias} precisa ser reconectada`);
   }
+  return account;
+}
+
+/**
+ * Cria o container (IMAGE, CAROUSEL ou REELS) na Instagram Graph API sem publicar ainda.
+ */
+async function createPostContainer({ alias, mediaType = "IMAGE", imageUrls, caption = "" }) {
+  const account = await getActiveAccount(alias);
   if (!Array.isArray(imageUrls) || imageUrls.length === 0) {
     throw new Error("imageUrls deve ter ao menos 1 URL");
   }
@@ -58,7 +74,7 @@ async function publishPost({ alias, mediaType = "IMAGE", imageUrls, caption = ""
         { image_url: url, is_carousel_item: "true" },
         token,
       );
-      await waitForContainer(child.id, token);
+      await waitForContainer(child.id, token, 60, 3000);
       childIds.push(child.id);
     }
     const parent = await igPost(
@@ -80,19 +96,41 @@ async function publishPost({ alias, mediaType = "IMAGE", imageUrls, caption = ""
     creationId = container.id;
   }
 
+  return { userId, token, containerId: creationId };
+}
+
+/**
+ * Publica um container já com status FINISHED.
+ */
+async function publishContainer(userId, containerId, token) {
+  const published = await igPost(
+    `${userId}/media_publish`,
+    { creation_id: containerId },
+    token,
+  );
+  return published.id;
+}
+
+/**
+ * Publica post único (IMAGE), carrossel (CAROUSEL) ou Reel (REELS) de forma síncrona.
+ */
+async function publishPost({ alias, mediaType = "IMAGE", imageUrls, caption = "" }) {
+  const { userId, token, containerId } = await createPostContainer({
+    alias,
+    mediaType,
+    imageUrls,
+    caption,
+  });
+
   await waitForContainer(
-    creationId,
+    containerId,
     token,
     mediaType === "REELS" ? 120 : 60,
     mediaType === "REELS" ? 4000 : 3000,
   );
-  const published = await igPost(
-    `${userId}/media_publish`,
-    { creation_id: creationId },
-    token,
-  );
+  const mediaId = await publishContainer(userId, containerId, token);
 
-  return { containerId: creationId, mediaId: published.id };
+  return { containerId, mediaId };
 }
 
 /**
@@ -114,4 +152,12 @@ function cleanupLocalMediaFiles(imageUrls) {
   }
 }
 
-module.exports = { publishPost, cleanupLocalMediaFiles, MEDIA_DIR };
+module.exports = {
+  publishPost,
+  getActiveAccount,
+  createPostContainer,
+  checkContainerStatus,
+  publishContainer,
+  cleanupLocalMediaFiles,
+  MEDIA_DIR,
+};

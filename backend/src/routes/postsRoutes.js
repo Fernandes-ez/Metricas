@@ -263,7 +263,7 @@ router.patch("/posts/:id", async (req, res) => {
       data: {
         ...(scheduledFor ? { scheduledFor: new Date(scheduledFor) } : {}),
         ...(caption !== undefined ? { caption } : {}),
-        ...(existing.status === "failed" ? { status: "pending", errorMessage: null } : {}),
+        ...(existing.status === "failed" ? { status: "pending", errorMessage: null, igContainerId: null } : {}),
       },
     });
     res.json(updated);
