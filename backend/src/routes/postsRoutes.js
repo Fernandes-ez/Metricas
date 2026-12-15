@@ -211,10 +211,48 @@ router.get("/posts/:alias/performance", async (req, res) => {
       };
     });
 
-    const topPosts = postsWithMetrics
-      .filter((p) => p.metrics && (p.metrics.reach || 0) > 0)
-      .sort((a, b) => (b.metrics.totalInteractions || 0) - (a.metrics.totalInteractions || 0))
+    const scorePost = (m) => (m.saved || 0) * 3 + (m.shares || 0) * 2 + (m.totalInteractions || 0);
+    const measured = postsWithMetrics.filter((p) => p.metrics && (p.metrics.reach || 0) > 0);
+    const topPosts = [...measured]
+      .sort((a, b) => scorePost(b.metrics) - scorePost(a.metrics))
       .slice(0, 5);
+
+    // Diagnóstico de CTA (#4): posts com salvamentos mas 0 comentários
+    const highSaveNoComment = measured.filter((p) => (p.metrics.saved || 0) >= 1 && (p.metrics.comments || 0) === 0);
+    const ctaDiagnostics = highSaveNoComment.length
+      ? `Posts salvos mas com 0 comentários (${highSaveNoComment.slice(0, 2).map((p) => `"${p.titulo || p.tema}"`).join(", ")}): conteúdo útil, mas o CTA final não gerou resposta. Priorize pergunta direta ou palavra-chave única para Direct.`
+      : null;
+
+    // Regras aprendidas por formato (#3)
+    const byTemplate = new Map();
+    for (const p of measured) {
+      const k = p.templateId || "OUTRO";
+      const prev = byTemplate.get(k) || { count: 0, score: 0, saves: 0 };
+      prev.count += 1;
+      prev.score += scorePost(p.metrics);
+      prev.saves += p.metrics.saved || 0;
+      byTemplate.set(k, prev);
+    }
+    const bestTpl = [...byTemplate.entries()]
+      .map(([tpl, s]) => ({ tpl, avg: s.score / s.count, saves: s.saves }))
+      .sort((a, b) => b.avg - a.avg)[0];
+    const learnedRules = [
+      bestTpl ? `Formato com maior retenção (salvos/compartilhamentos): ${bestTpl.tpl} (${bestTpl.saves} salvos).` : null,
+      topPosts[0] ? `Gancho vencedor recente: "${topPosts[0].titulo || topPosts[0].tema}" (alcance ${topPosts[0].metrics.reach}, salvos ${topPosts[0].metrics.saved}).` : null,
+      ctaDiagnostics,
+    ].filter(Boolean);
+
+    // Reciclagem Post -> Reel (#5): melhor post estático ainda não transformado em Reel
+    const recentReelsText = recent
+      .filter((p) => p.mediaType === "REELS")
+      .map((p) => `${p.tema || ""} ${p.titulo || ""}`.toLowerCase())
+      .join(" ");
+    const winnerForReel = measured.find(
+      (p) =>
+        p.mediaType !== "REELS" &&
+        (p.tema || p.titulo) &&
+        !recentReelsText.includes(String(p.tema || p.titulo).toLowerCase().slice(0, 18)),
+    ) || null;
 
     res.json({
       alias,
@@ -224,6 +262,9 @@ router.get("/posts/:alias/performance", async (req, res) => {
         .slice(0, 15)
         .map((p) => ({ templateId: p.templateId, tema: p.tema, titulo: p.titulo })),
       topPosts,
+      learnedRules,
+      ctaDiagnostics,
+      winnerForReel,
       totalTracked: recent.length,
     });
   } catch (error) {
