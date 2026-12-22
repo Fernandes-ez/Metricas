@@ -93,6 +93,7 @@ router.post("/posts/:alias/schedule", async (req, res) => {
     const {
       imageUrls,
       videoUrl,
+      coverUrl = null,
       mediaType: requestedMediaType,
       caption = "",
       scheduledFor,
@@ -112,12 +113,15 @@ router.post("/posts/:alias/schedule", async (req, res) => {
     }
 
     const isMp4 = /\.mp4(\?|$)/i.test(String(finalUrls[0]));
+    const upperReq = String(requestedMediaType || "").toUpperCase();
     const mediaType =
-      requestedMediaType === "REELS" || isMp4
-        ? "REELS"
-        : finalUrls.length > 1
-          ? "CAROUSEL"
-          : "IMAGE";
+      upperReq === "STORIES"
+        ? "STORIES"
+        : upperReq === "REELS" || isMp4
+          ? "REELS"
+          : finalUrls.length > 1
+            ? "CAROUSEL"
+            : "IMAGE";
     const targetDate = publishNow || !scheduledFor ? new Date() : new Date(scheduledFor);
     if (Number.isNaN(targetDate.getTime())) {
       return res.status(400).json({ error: "scheduledFor inválido" });
@@ -129,7 +133,8 @@ router.post("/posts/:alias/schedule", async (req, res) => {
         status: publishNow ? "publishing" : "pending",
         mediaType,
         imageUrls: finalUrls,
-        caption,
+        coverUrl: coverUrl || null,
+        caption: mediaType === "STORIES" ? "" : caption,
         scheduledFor: targetDate,
         templateId: templateId || null,
         tema: tema || null,
@@ -143,12 +148,18 @@ router.post("/posts/:alias/schedule", async (req, res) => {
     }
 
     try {
-      const { containerId, mediaId } = await publishPost({ alias, mediaType, imageUrls: finalUrls, caption });
+      const { containerId, mediaId } = await publishPost({
+        alias,
+        mediaType,
+        imageUrls: finalUrls,
+        coverUrl: coverUrl || null,
+        caption: mediaType === "STORIES" ? "" : caption,
+      });
       const updated = await prisma.scheduledPost.update({
         where: { id: created.id },
         data: { status: "published", igContainerId: containerId, igMediaId: mediaId, publishedAt: new Date() },
       });
-      cleanupLocalMediaFiles(finalUrls);
+      cleanupLocalMediaFiles(finalUrls, coverUrl);
       return res.status(201).json(updated);
     } catch (pubErr) {
       const failed = await prisma.scheduledPost.update({
@@ -327,8 +338,23 @@ router.delete("/posts/:id", async (req, res) => {
       where: { id },
       data: { status: "cancelled" },
     });
-    cleanupLocalMediaFiles(existing.imageUrls);
+    cleanupLocalMediaFiles(existing.imageUrls, existing.coverUrl);
     res.json(cancelled);
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+// Lista histórico recente de Auto-DM (Comentário -> Direct) da conta
+router.get("/posts/:alias/autodm", async (req, res) => {
+  try {
+    const { alias } = req.params;
+    const logs = await prisma.autoDmLog.findMany({
+      where: { alias },
+      orderBy: { createdAt: "desc" },
+      take: 40,
+    });
+    res.json({ alias, total: logs.length, logs });
   } catch (error) {
     res.status(500).json({ error: error.message });
   }

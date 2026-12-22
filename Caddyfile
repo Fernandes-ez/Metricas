@@ -26,8 +26,8 @@
 		file_server
 	}
 
-	# API de agendamento/publicação (protegida por Bearer POSTS_API_TOKEN no backend)
-	@posts_api path /api/posts/*
+	# API de agendamento/publicação (protegida por Bearer POSTS_API_TOKEN no backend) e Webhook oficial da Meta
+	@posts_api path /api/posts/* /webhook
 	handle @posts_api {
 		reverse_proxy backend:3001
 	}

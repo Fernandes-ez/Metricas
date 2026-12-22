@@ -14,6 +14,11 @@ const prisma = require("./services/db");
 const { refreshTokens } = require("./jobs/refreshTokens");
 const { warmMediaInsights } = require("./jobs/warmMediaInsights");
 const { publishScheduledPosts } = require("./jobs/publishScheduledPosts");
+const {
+  verifyMetaWebhookSignature,
+  handleInstagramWebhookPayload,
+  pollRecentCommentsForAutoDm,
+} = require("./services/autoDmService");
 
 const app = express();
 const PORT = process.env.PORT || 3001;
@@ -23,7 +28,13 @@ app.use(cors());
 // Publicação e agendamento orgânico (montado antes do bodyParser global de 100KB; usa limit 15mb próprio)
 app.use("/api", postsRoutes);
 
-app.use(bodyParser.json());
+app.use(
+  bodyParser.json({
+    verify: (req, _res, buf) => {
+      req.rawBody = buf;
+    },
+  }),
+);
 
 // Anúncios (Marketing API) — montado antes das rotas do Instagram, que usam o middleware de cache delas
 app.use("/api", adsRoutes);
@@ -48,29 +59,18 @@ app.get("/webhook", (req, res) => {
   }
 });
 
-// Rota para receber eventos do Webhook (Comentários e Directs)
+// Rota para receber eventos do Webhook da Meta (Comentários -> Auto-DM + Resposta Pública)
 app.post("/webhook", async (req, res) => {
+  const sig = req.headers["x-hub-signature-256"];
+  if (!verifyMetaWebhookSignature(req.rawBody, sig)) {
+    return res.sendStatus(403);
+  }
   const body = req.body;
-
-  if (body.object === "instagram") {
-    for (const entry of body.entry) {
-      // Lógica Simplificada para Agente #4 (Comentários) e Agente #2 (Direct)
-      if (entry.changes) {
-        for (const change of entry.changes) {
-          if (change.field === "comments") {
-            const commentText = change.value.text.toUpperCase();
-            if (
-              commentText.includes("INSTA") ||
-              commentText.includes("QUERO")
-            ) {
-              console.log("Gatilho de comentário detectado!");
-              // Chamar metaService.sendDirectMessage(...)
-            }
-          }
-        }
-      }
-    }
+  if (body && body.object === "instagram") {
     res.status(200).send("EVENT_RECEIVED");
+    handleInstagramWebhookPayload(body).catch((err) =>
+      console.error("[Webhook Auto-DM] Erro:", err.message),
+    );
   } else {
     res.sendStatus(404);
   }
@@ -119,6 +119,11 @@ cron.schedule("37 4 * * *", () => pruneInsightCache().catch(console.error), {
 
 // processa posts agendados no Instagram a cada 2 minutos
 cron.schedule("*/2 * * * *", () => publishScheduledPosts().catch(console.error), {
+  timezone: "America/Sao_Paulo",
+});
+
+// varredura ativa de Comentário -> Direct (Auto-DM) a cada 5 minutos (fallback automático do Webhook)
+cron.schedule("*/5 * * * *", () => pollRecentCommentsForAutoDm().catch(console.error), {
   timezone: "America/Sao_Paulo",
 });
 

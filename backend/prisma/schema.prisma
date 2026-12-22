@@ -126,8 +126,9 @@ model ScheduledPost {
   id            String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   alias         String
   status        String    @default("pending") // 'pending' | 'publishing' | 'published' | 'failed' | 'cancelled'
-  mediaType     String    @default("IMAGE") @map("media_type") // 'IMAGE' | 'CAROUSEL'
+  mediaType     String    @default("IMAGE") @map("media_type") // 'IMAGE' | 'CAROUSEL' | 'REELS' | 'STORIES'
   imageUrls     Json      @map("image_urls")
+  coverUrl      String?   @map("cover_url")
   caption       String    @default("")
   scheduledFor  DateTime  @map("scheduled_for") @db.Timestamptz(6)
   templateId    String?   @map("template_id")
@@ -144,4 +145,20 @@ model ScheduledPost {
   @@index([status, scheduledFor])
   @@index([alias, scheduledFor])
   @@map("scheduled_posts")
+}
+
+model AutoDmLog {
+  commentId     String   @id @map("comment_id")
+  alias         String
+  mediaId       String?  @map("media_id")
+  username      String?
+  commentText   String   @map("comment_text")
+  keyword       String
+  dmSent        Boolean  @default(false) @map("dm_sent")
+  publicReplied Boolean  @default(false) @map("public_replied")
+  errorMessage  String?  @map("error_message")
+  createdAt     DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  @@index([alias, createdAt])
+  @@map("auto_dm_logs")
 }

@@ -43,9 +43,9 @@ async function getActiveAccount(alias) {
 }
 
 /**
- * Cria o container (IMAGE, CAROUSEL ou REELS) na Instagram Graph API sem publicar ainda.
+ * Cria o container (IMAGE, CAROUSEL, REELS ou STORIES) na Instagram Graph API sem publicar ainda.
  */
-async function createPostContainer({ alias, mediaType = "IMAGE", imageUrls, caption = "" }) {
+async function createPostContainer({ alias, mediaType = "IMAGE", imageUrls, coverUrl = null, caption = "" }) {
   const account = await getActiveAccount(alias);
   if (!Array.isArray(imageUrls) || imageUrls.length === 0) {
     throw new Error("imageUrls deve ter ao menos 1 URL");
@@ -54,7 +54,18 @@ async function createPostContainer({ alias, mediaType = "IMAGE", imageUrls, capt
   const { userId, token } = account;
   let creationId;
 
-  if (mediaType === "REELS") {
+  if (mediaType === "STORIES") {
+    const isVideo = /\.mp4(\?|$)/i.test(String(imageUrls[0]));
+    const container = await igPost(
+      `${userId}/media`,
+      {
+        media_type: "STORIES",
+        ...(isVideo ? { video_url: imageUrls[0] } : { image_url: imageUrls[0] }),
+      },
+      token,
+    );
+    creationId = container.id;
+  } else if (mediaType === "REELS") {
     const container = await igPost(
       `${userId}/media`,
       {
@@ -62,6 +73,7 @@ async function createPostContainer({ alias, mediaType = "IMAGE", imageUrls, capt
         video_url: imageUrls[0],
         caption,
         share_to_feed: "true",
+        ...(coverUrl ? { cover_url: coverUrl } : {}),
       },
       token,
     );
@@ -112,20 +124,21 @@ async function publishContainer(userId, containerId, token) {
 }
 
 /**
- * Publica post único (IMAGE), carrossel (CAROUSEL) ou Reel (REELS) de forma síncrona.
+ * Publica post único (IMAGE), carrossel (CAROUSEL), Reel (REELS) ou Story (STORIES) de forma síncrona.
  */
-async function publishPost({ alias, mediaType = "IMAGE", imageUrls, caption = "" }) {
+async function publishPost({ alias, mediaType = "IMAGE", imageUrls, coverUrl = null, caption = "" }) {
   const { userId, token, containerId } = await createPostContainer({
     alias,
     mediaType,
     imageUrls,
+    coverUrl,
     caption,
   });
 
   await waitForContainer(
     containerId,
     token,
-    mediaType === "REELS" ? 120 : 60,
+    mediaType === "REELS" || mediaType === "STORIES" ? 120 : 60,
     mediaType === "REELS" ? 4000 : 3000,
   );
   const mediaId = await publishContainer(userId, containerId, token);
@@ -136,9 +149,10 @@ async function publishPost({ alias, mediaType = "IMAGE", imageUrls, caption = ""
 /**
  * Remove arquivos temporários locais após publicação bem-sucedida.
  */
-function cleanupLocalMediaFiles(imageUrls) {
-  if (!Array.isArray(imageUrls)) return;
-  for (const url of imageUrls) {
+function cleanupLocalMediaFiles(imageUrls, coverUrl = null) {
+  const all = [...(Array.isArray(imageUrls) ? imageUrls : []), ...(coverUrl ? [coverUrl] : [])];
+  if (!all.length) return;
+  for (const url of all) {
     try {
       const idx = String(url).indexOf("/media/scheduled/");
       if (idx === -1) continue;

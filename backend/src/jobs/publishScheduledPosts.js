@@ -21,7 +21,7 @@ async function markPublished(post, containerId, mediaId) {
       errorMessage: null,
     },
   });
-  cleanupLocalMediaFiles(post.imageUrls);
+  cleanupLocalMediaFiles(post.imageUrls, post.coverUrl);
 }
 
 async function markFailed(post, errorMessage) {
@@ -94,6 +94,7 @@ async function publishScheduledPosts() {
           alias: post.alias,
           mediaType: post.mediaType,
           imageUrls: post.imageUrls,
+          coverUrl: post.coverUrl || null,
           caption: post.caption,
         });
 
