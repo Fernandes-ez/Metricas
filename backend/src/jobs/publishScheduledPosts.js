@@ -2,6 +2,7 @@ const prisma = require("../services/db");
 const {
   getActiveAccount,
   createPostContainer,
+  createCarouselParentContainer,
   checkContainerStatus,
   publishContainer,
   cleanupLocalMediaFiles,
@@ -53,6 +54,38 @@ async function publishScheduledPosts() {
     for (const post of inFlight) {
       try {
         const account = await getActiveAccount(post.alias);
+        const ageMs = Date.now() - new Date(post.updatedAt).getTime();
+
+        // Fase 1b (CAROUSEL assíncrono): aguarda todos os containers filhos ficarem FINISHED antes de criar o pai
+        if (String(post.igContainerId).startsWith("children:")) {
+          const childIds = String(post.igContainerId).slice("children:".length).split(",").filter(Boolean);
+          const statuses = await Promise.all(childIds.map((id) => checkContainerStatus(id, account.token)));
+          const failedChild = statuses.find((s) => s.statusCode === "ERROR" || s.statusCode === "EXPIRED");
+
+          if (failedChild) {
+            await markFailed(post, `Item do carrossel falhou na Meta: ${failedChild.status}`);
+          } else if (statuses.every((s) => s.statusCode === "FINISHED")) {
+            const parentId = await createCarouselParentContainer(
+              account.userId,
+              childIds,
+              post.caption,
+              account.token,
+            );
+            await prisma.scheduledPost.update({
+              where: { id: post.id },
+              data: { igContainerId: parentId },
+            });
+            const parentSt = await checkContainerStatus(parentId, account.token);
+            if (parentSt.statusCode === "FINISHED") {
+              const mediaId = await publishContainer(account.userId, parentId, account.token);
+              await markPublished(post, parentId, mediaId);
+            }
+          } else if (ageMs > MAX_PUBLISHING_MS) {
+            await markFailed(post, `Timeout aguardando itens do carrossel após 30 min`);
+          }
+          continue;
+        }
+
         const { statusCode, status } = await checkContainerStatus(post.igContainerId, account.token);
 
         if (statusCode === "FINISHED") {
@@ -60,7 +93,7 @@ async function publishScheduledPosts() {
           await markPublished(post, post.igContainerId, mediaId);
         } else if (statusCode === "ERROR" || statusCode === "EXPIRED") {
           await markFailed(post, `Container ${post.igContainerId} falhou: ${status}`);
-        } else if (Date.now() - new Date(post.updatedAt).getTime() > MAX_PUBLISHING_MS) {
+        } else if (ageMs > MAX_PUBLISHING_MS) {
           await markFailed(
             post,
             `Timeout aguardando container ${post.igContainerId} (status: ${status || "desconhecido"} após 30 min)`,
@@ -96,12 +129,18 @@ async function publishScheduledPosts() {
           imageUrls: post.imageUrls,
           coverUrl: post.coverUrl || null,
           caption: post.caption,
+          allowAsyncCarouselChildren: true,
         });
 
         await prisma.scheduledPost.update({
           where: { id: post.id },
           data: { igContainerId: containerId },
         });
+
+        if (String(containerId).startsWith("children:")) {
+          console.log(`Carrossel ${post.id} (${post.alias}) aguardando itens filhos (${containerId}) em background.`);
+          continue;
+        }
 
         // Poll rápido (até 15s) para publicar na hora imagens simples; Reels/Carrosséis lentos seguem no passo 1
         let published = false;

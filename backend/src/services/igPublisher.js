@@ -43,9 +43,47 @@ async function getActiveAccount(alias) {
 }
 
 /**
- * Cria o container (IMAGE, CAROUSEL, REELS ou STORIES) na Instagram Graph API sem publicar ainda.
+ * Cria os containers filhos de um CAROUSEL em paralelo na Graph API.
  */
-async function createPostContainer({ alias, mediaType = "IMAGE", imageUrls, coverUrl = null, caption = "" }) {
+async function createCarouselChildContainers(userId, imageUrls, token) {
+  const children = await Promise.all(
+    imageUrls.map((url) =>
+      igPost(`${userId}/media`, { image_url: url, is_carousel_item: "true" }, token),
+    ),
+  );
+  return children.map((c) => c.id);
+}
+
+/**
+ * Cria o container pai de um CAROUSEL a partir de childIds já FINISHED.
+ */
+async function createCarouselParentContainer(userId, childIds, caption, token) {
+  const parent = await igPost(
+    `${userId}/media`,
+    {
+      media_type: "CAROUSEL",
+      children: childIds.join(","),
+      caption,
+    },
+    token,
+  );
+  return parent.id;
+}
+
+/**
+ * Cria o container (IMAGE, CAROUSEL, REELS ou STORIES) na Instagram Graph API sem publicar ainda.
+ * Quando `allowAsyncCarouselChildren = true` (usado pelo agendador em background), se algum filho do
+ * carrossel continuar IN_PROGRESS após 15s, retorna `containerId = "children:id1,id2,..."` para que
+ * o job `publishScheduledPosts` acompanhe por até 30 min sem estourar timeout de 3 min.
+ */
+async function createPostContainer({
+  alias,
+  mediaType = "IMAGE",
+  imageUrls,
+  coverUrl = null,
+  caption = "",
+  allowAsyncCarouselChildren = false,
+}) {
   const account = await getActiveAccount(alias);
   if (!Array.isArray(imageUrls) || imageUrls.length === 0) {
     throw new Error("imageUrls deve ter ao menos 1 URL");
@@ -79,26 +117,32 @@ async function createPostContainer({ alias, mediaType = "IMAGE", imageUrls, cove
     );
     creationId = container.id;
   } else if (mediaType === "CAROUSEL" || imageUrls.length > 1) {
-    const childIds = [];
-    for (const url of imageUrls) {
-      const child = await igPost(
-        `${userId}/media`,
-        { image_url: url, is_carousel_item: "true" },
-        token,
-      );
-      await waitForContainer(child.id, token, 60, 3000);
-      childIds.push(child.id);
+    const childIds = await createCarouselChildContainers(userId, imageUrls, token);
+
+    if (allowAsyncCarouselChildren) {
+      // Tenta finalizar rápido (até 15s) em paralelo; se a Meta demorar mais, delega ao poller de 30 min
+      let allFinished = false;
+      for (let attempt = 0; attempt < 5; attempt++) {
+        const statuses = await Promise.all(childIds.map((id) => checkContainerStatus(id, token)));
+        const failedChild = statuses.find((s) => s.statusCode === "ERROR" || s.statusCode === "EXPIRED");
+        if (failedChild) {
+          throw new Error(`Item do carrossel falhou na Meta: ${failedChild.status}`);
+        }
+        if (statuses.every((s) => s.statusCode === "FINISHED")) {
+          allFinished = true;
+          break;
+        }
+        await new Promise((r) => setTimeout(r, 3000));
+      }
+      if (!allFinished) {
+        return { userId, token, containerId: `children:${childIds.join(",")}` };
+      }
+    } else {
+      // Modo síncrono (publishNow): aguarda todos os filhos em paralelo por até 10 min (200 * 3s)
+      await Promise.all(childIds.map((id) => waitForContainer(id, token, 200, 3000)));
     }
-    const parent = await igPost(
-      `${userId}/media`,
-      {
-        media_type: "CAROUSEL",
-        children: childIds.join(","),
-        caption,
-      },
-      token,
-    );
-    creationId = parent.id;
+
+    creationId = await createCarouselParentContainer(userId, childIds, caption, token);
   } else {
     const container = await igPost(
       `${userId}/media`,
@@ -138,7 +182,7 @@ async function publishPost({ alias, mediaType = "IMAGE", imageUrls, coverUrl = n
   await waitForContainer(
     containerId,
     token,
-    mediaType === "REELS" || mediaType === "STORIES" ? 120 : 60,
+    mediaType === "REELS" || mediaType === "STORIES" || mediaType === "CAROUSEL" ? 200 : 100,
     mediaType === "REELS" ? 4000 : 3000,
   );
   const mediaId = await publishContainer(userId, containerId, token);
@@ -170,6 +214,7 @@ module.exports = {
   publishPost,
   getActiveAccount,
   createPostContainer,
+  createCarouselParentContainer,
   checkContainerStatus,
   publishContainer,
   cleanupLocalMediaFiles,
